@@ -1,0 +1,247 @@
+package com.mrpc.lumora
+
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.os.LocaleListCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.delay
+import kotlin.math.ceil
+import kotlin.math.min
+
+class MainActivity : AppCompatActivity() {
+    private val vm: LumoraVM by viewModels()
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // first run: the app speaks the phone's language until the user picks another one
+        if (AppCompatDelegate.getApplicationLocales().isEmpty) AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(vm.cfg.lang))
+        setContent {
+            val dark = when (vm.cfg.theme) { 1 -> true; 2 -> false; else -> isSystemInDarkTheme() }
+            LumoraTheme(dark) { Root(vm) }
+        }
+    }
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            // a running show, the music and an open room keep going (the notification says so); only the microphone and the room search pause
+            if (vm.micOn) vm.setMic(false)
+            vm.group.stopScan()
+        }
+    }
+}
+
+@Composable
+fun Root(vm: LumoraVM) {
+    val nav = rememberNavController()
+    val act = LocalContext.current as Activity
+    val view = LocalView.current
+    val cfg = vm.cfg
+    val cs = MaterialTheme.colorScheme
+    fun go(r: String) { nav.navigate(r) { launchSingleTop = true } }
+    val back: () -> Unit = { nav.popBackStack() }
+
+    LaunchedEffect(vm.running, vm.show.brightness, vm.group.role) {
+        val w = act.window; val lp = w.attributes
+        lp.screenBrightness = if (vm.running) vm.show.brightness else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        w.attributes = lp
+        val ic = WindowCompat.getInsetsController(w, view)
+        if (vm.running) ic.hide(WindowInsetsCompat.Type.systemBars()) else ic.show(WindowInsetsCompat.Type.systemBars())
+        if (vm.running || vm.group.role != GroupRole.NONE) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    LaunchedEffect(vm.notice) { if (vm.notice != 0) { delay(5000); vm.notice = 0 } }
+
+    CompositionLocalProvider(LocalAnim provides cfg.anim) {
+        Box(Modifier.fillMaxSize().background(cs.background)) {
+            NavHost(
+                nav, "splash", Modifier.fillMaxSize(),
+                enterTransition = { fadeIn(tween(260)) + scaleIn(tween(260), initialScale = 0.96f) },
+                exitTransition = { fadeOut(tween(160)) },
+                popEnterTransition = { fadeIn(tween(240)) },
+                popExitTransition = { fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 1.03f) }
+            ) {
+                composable("splash") { SplashScreen(vm) { nav.navigate(if (cfg.onboarded) "mode" else "lang") { popUpTo("splash") { inclusive = true } } } }
+                composable("lang") { LanguageStartScreen(vm) { nav.navigate("onboarding") { popUpTo("lang") { inclusive = true } } } }
+                composable("onboarding") { OnboardingScreen(vm) { nav.navigate("permission") { popUpTo("onboarding") { inclusive = true } } } }
+                composable("permission") { PermissionScreen(vm) { cfg.onboarded = true; nav.navigate("mode") { popUpTo("permission") { inclusive = true } } } }
+                composable("mode") { ModeScreen(vm, ::go) }
+                // solo
+                composable("solo") { SoloScreen(vm, ::go, back) }
+                composable("set/solo") { SoloSettingsScreen(vm, ::go, back) }
+                composable("music_pick") { MusicPickScreen(vm, back) }
+                composable("calibration") { CalibrationScreen(vm, back) }
+                composable("presets") { PresetsScreen(vm, ::go, back) }
+                composable("studio") { StudioScreen(vm, back) }
+                // group
+                composable("group") { GroupHubScreen(vm, ::go, back) }
+                composable("g_host") { HostScreen(vm, ::go, back) }
+                composable("g_join") { JoinScreen(vm, back) }
+                composable("set/group") { GroupSettingsScreen(vm, ::go, back) }
+                // settings
+                composable("settings") { SettingsScreen(vm, ::go, back) }
+                composable("language") { LanguageScreen(vm, back) }
+                composable("about") { InfoScreen("about", back) }
+                composable("privacy") { InfoScreen("privacy", back) }
+                composable("help") { InfoScreen("help", back) }
+            }
+            if (vm.running) ShowOverlay(vm)
+            if (vm.notice != 0) Surface(
+                Modifier.align(Alignment.TopCenter).padding(16.dp), shape = RoundedCornerShape(16.dp),
+                color = cs.inverseSurface, contentColor = cs.inverseOnSurface, shadowElevation = 8.dp
+            ) { Text(str(vm.notice), Modifier.padding(horizontal = 18.dp, vertical = 13.dp), fontSize = 14.sp) }
+            if (vm.showWarning) AlertDialog(onDismissRequest = { vm.showWarning = false }, title = { Text(str(R.string.warn_title)) }, text = { Text(str(R.string.warn_text)) },
+                confirmButton = { TextButton({ vm.confirmWarning() }) { Text(str(R.string.warn_ok)) } },
+                dismissButton = { TextButton({ vm.showWarning = false }) { Text(str(R.string.cancel)) } })
+        }
+    }
+}
+
+/** Full-screen show surface: animated scene (or colour), countdown, always-visible STOP. */
+@Composable
+fun ShowOverlay(vm: LumoraVM) {
+    BackHandler { vm.stop() }
+    val rem = vm.remainingMs
+    val beforeStart = rem > 0
+    val mode = vm.effectiveMode()
+    val musicOnly = vm.show.kind == 1 && !beforeStart
+    val sceneMode = vm.show.scene != 0 && mode != DualMode.FLASH && !beforeStart && !musicOnly
+    val bg = if (mode == DualMode.FLASH || beforeStart || sceneMode || musicOnly) Color.Black else Color(vm.screenColor)
+    Box(Modifier.fillMaxSize().background(bg)) {
+        if (sceneMode) {
+            val t by frameSeconds()
+            val segs = remember(vm.show.custom) { segsFromJson(vm.show.custom) }
+            Canvas(Modifier.fillMaxSize()) {
+                val tt = t
+                drawShow(vm.show, vm.liveT, vm.liveBeat, vm.liveGain, vm.group.myIndex, vm.group.count, segs)
+            }
+        }
+        if (musicOnly) MusicOnlyView(vm)
+        else if (mode == DualMode.FLASH && !beforeStart) FlashGlow(vm)
+        if (vm.countdownVisible && rem > -700) CountdownView(vm, rem)
+        else if (vm.waiting && !beforeStart) Text(str(R.string.wait_music), Modifier.align(Alignment.Center).padding(32.dp), color = Color.White.copy(alpha = 0.75f), textAlign = TextAlign.Center)
+        Row(Modifier.align(Alignment.BottomCenter).padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!beforeStart && vm.group.role != GroupRole.CLIENT) TonalButton(str(if (vm.paused) R.string.resume else R.string.pause), { vm.togglePause() }, Modifier.widthIn(min = 130.dp))
+            PrimaryButton(str(R.string.stop), { vm.stop() }, Modifier.widthIn(min = 160.dp), danger = true)
+        }
+    }
+}
+
+@Composable
+private fun MusicOnlyView(vm: LumoraVM) {
+    val t by frameSeconds()
+    val tr = vm.music.current
+    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        TrackArt(tr, 150.dp, 36.dp)
+        Spacer(Modifier.height(20.dp))
+        Text(tr?.title ?: "", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
+        if (!tr?.artist.isNullOrBlank()) Text(tr?.artist ?: "", color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+        Spacer(Modifier.height(24.dp))
+        Canvas(Modifier.fillMaxWidth().height(90.dp)) {
+            val tt = t
+            val b = vm.liveBeat
+            val n = 8; val gap = size.width / n; val bw = gap * 0.55f
+            for (i in 0 until n) {
+                val hh = (size.height * b.bands[i].coerceIn(0.06f, 1f)).coerceAtLeast(bw)
+                drawRoundRect(Color(Palettes.sample(4, i / n.toFloat() + tt * 0.05f, 0)), Offset(i * gap + (gap - bw) / 2, size.height - hh), androidx.compose.ui.geometry.Size(bw, hh), androidx.compose.ui.geometry.CornerRadius(bw / 2))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FlashGlow(vm: LumoraVM) {
+    val t by frameSeconds()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(240.dp)) {
+            val tt = t
+            val f = vm.liveFlash
+            val r = size.minDimension / 2f
+            drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.85f * f), Color.Transparent), center, r), r, center)
+            drawCircle(Color.White.copy(alpha = 0.15f + 0.85f * f), r * 0.28f, center)
+        }
+    }
+}
+
+@Composable
+fun CountdownView(vm: LumoraVM, rem: Long) {
+    val digits = vm.cdDigits
+    val introMs = if (vm.cdIntro) 6000L else 0L
+    val intro = listOf(R.string.cd_ready, R.string.cd_lights, R.string.cd_phone)
+    val ck: String; val labelRes: Int; val text: String; val big: Boolean
+    when {
+        rem <= 0 -> { ck = "go"; labelRes = 0; text = str(R.string.cd_go); big = false }
+        rem <= digits * 1000L -> { val n = ceil(rem / 1000.0).toInt(); ck = "d$n"; labelRes = R.string.cd_label; text = n.toString(); big = true }
+        rem <= digits * 1000L + introMs -> { val i = ((digits * 1000L + introMs - rem) / 2000L).toInt().coerceIn(0, 2); ck = "i$i"; labelRes = 0; text = str(intro[i]); big = false }
+        else -> { val s = (rem / 1000).toInt(); ck = "t$s"; labelRes = R.string.cd_starts_in; text = "%d:%02d".format(s / 60, s % 60); big = true }
+    }
+    val label = if (labelRes != 0) str(labelRes) else ""
+    LaunchedEffect(ck) {
+        when {
+            ck.startsWith("d") -> { vm.beep(false); ck.drop(1).toIntOrNull()?.let { vm.speakNumber(it) } }
+            ck == "go" -> { vm.beep(true); vm.speak(text) }
+            ck.startsWith("i") -> vm.speak(text)
+        }
+    }
+    val tight = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        androidx.compose.runtime.key(ck) {
+            var go by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { go = true }
+            val z by animateFloatAsState(if (go) 1f else 2.2f, tween(650), label = "z")
+            val a by animateFloatAsState(if (go) 1f else 0f, tween(450), label = "a")
+            Column(Modifier.graphicsLayer { scaleX = z; scaleY = z; alpha = a }.padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (label.isNotEmpty()) Text(label, color = Color.White.copy(alpha = 0.75f), textAlign = TextAlign.Center, style = TextStyle(fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, lineHeightStyle = tight))
+                Text(
+                    text, color = Color.White, textAlign = TextAlign.Center,
+                    style = TextStyle(fontSize = if (big) 150.sp else 36.sp, lineHeight = if (big) 150.sp else 46.sp, fontWeight = FontWeight.Black, lineHeightStyle = tight)
+                )
+            }
+        }
+    }
+}
